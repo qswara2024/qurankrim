@@ -1,0 +1,122 @@
+import streamlit as st
+import sounddevice as sd
+import numpy as np
+import librosa
+import librosa.display
+import matplotlib.pyplot as plt
+import parselmouth
+from dtw import accelerated_dtw
+import tempfile
+import scipy.io.wavfile as wav
+
+# إعدادات
+SR = 22050  # Sampling rate
+DURATION = 5  # مدة التسجيل
+
+# 🎙️ تسجيل الصوت
+def record_audio(duration=DURATION, sr=SR):
+    st.write("🎙️ جاري التسجيل...")
+    recording = sd.rec(int(duration * sr), samplerate=sr, channels=1, dtype="float32")
+    sd.wait()
+    st.write("✅ تم التسجيل")
+    return recording.flatten()
+
+# 🔊 استخراج MFCC
+def extract_mfcc(y, sr=SR):
+    return librosa.feature.mfcc(y=y, sr=sr, n_mfcc=13)
+
+# 📈 حساب التشابه باستخدام DTW
+def compare_similarity(y_ref, y_learn, sr=SR):
+    mfcc_ref = extract_mfcc(y_ref, sr)
+    mfcc_learn = extract_mfcc(y_learn, sr)
+    dist, _, _, _ = accelerated_dtw(mfcc_ref.T, mfcc_learn.T, dist='euclidean')
+    return dist
+
+# 🎼 ملاحظات التجويد (مد – غنة – تفخيم)
+def tajweed_feedback(y, sr=SR):
+    energy = np.mean(librosa.feature.rms(y=y))
+    zcr = np.mean(librosa.feature.zero_crossing_rate(y))
+    feedback = []
+    if energy < 0.01:
+        feedback.append("⚠️ صوت منخفض جدًا (احرص على وضوح القراءة)")
+    if zcr > 0.1:
+        feedback.append("❗ يوجد تكرار زائد أو ارتعاش في الصوت")
+    if 0.03 < zcr < 0.07:
+        feedback.append("✅ الغنة متوازنة")
+    if energy > 0.05:
+        feedback.append("✅ المد مضبوط (طاقة جيدة)")
+    return feedback
+
+# 🔤 استخراج Formants
+def extract_formants(y, sr=SR):
+    snd = parselmouth.Sound(y, sr)
+    formant = snd.to_formant_burg()
+    f1, f2, f3 = [], [], []
+    for t in np.linspace(0, snd.duration, 100):
+        try:
+            f1.append(formant.get_value_at_time(1, t) or 0)
+            f2.append(formant.get_value_at_time(2, t) or 0)
+            f3.append(formant.get_value_at_time(3, t) or 0)
+        except:
+            continue
+    return np.nanmean(f1), np.nanmean(f2), np.nanmean(f3)
+
+# 🔤 مقارنة نطق الحروف
+def compare_pronunciation(y_ref, y_learn, sr=SR):
+    f_ref = extract_formants(y_ref, sr)
+    f_learn = extract_formants(y_learn, sr)
+    feedback = []
+    for i, (r, l) in enumerate(zip(f_ref, f_learn), 1):
+        diff = abs(r - l)
+        if diff < 50:
+            feedback.append(f"✅ مخرج الحرف {i} مطابق")
+        elif diff < 150:
+            feedback.append(f"⚠️ مخرج الحرف {i} قريب لكن غير مضبوط")
+        else:
+            feedback.append(f"❗ اختلاف واضح في مخرج الحرف {i}")
+    return feedback
+
+# 🎨 واجهة Streamlit
+st.title("📖 برنامج تعليم قراءة القرآن بالتجويد")
+
+# ✅ رفع أو تسجيل صوت المقرئ
+st.header("🔊 صوت المقرئ")
+option = st.radio("اختر:", ["رفع ملف", "تسجيل مباشر"])
+if option == "رفع ملف":
+    ref_file = st.file_uploader("ارفع صوت المقرئ (WAV/MP3)", type=["wav", "mp3"])
+    if ref_file:
+        y_ref, _ = librosa.load(ref_file, sr=SR)
+else:
+    if st.button("🎙️ تسجيل صوت المقرئ"):
+        y_ref = record_audio()
+
+# ✅ تسجيل صوت المتعلم
+st.header("🧑‍🎓 صوت المتعلم")
+if st.button("🎙️ تسجيل صوت المتعلم"):
+    y_learn = record_audio()
+
+    # === التحليل ===
+    st.subheader("📊 النتيجة:")
+
+    # 1) التشابه
+    dist = compare_similarity(y_ref, y_learn)
+    st.write(f"📌 درجة التشابه (DTW) = {dist:.2f}")
+
+    # 2) ملاحظات التجويد
+    st.subheader("📝 ملاحظات التجويد")
+    for fb in tajweed_feedback(y_learn):
+        st.write(fb)
+
+    # 3) مقارنة الحروف
+    st.subheader("🔤 مقارنة نطق الحروف")
+    for fb in compare_pronunciation(y_ref, y_learn):
+        st.write(fb)
+
+    # 4) رسم الموجة
+    st.subheader("🎼 مقارنة الموجات")
+    fig, ax = plt.subplots(2, 1, figsize=(10, 6))
+    librosa.display.waveshow(y_ref, sr=SR, ax=ax[0], color="blue")
+    ax[0].set_title("صوت المقرئ")
+    librosa.display.waveshow(y_learn, sr=SR, ax=ax[1], color="red")
+    ax[1].set_title("صوت المتعلم")
+    st.pyplot(fig)
